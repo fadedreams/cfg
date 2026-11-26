@@ -17,6 +17,7 @@
 #   - Installs the CLI toolset used by the tmux/vim config: xclip, fzf, fd,
 #     ripgrep, sesh and starship (package manager first, GitHub release
 #     binary as fallback), then wires starship into ~/.bashrc
+#   - Writes ~/.config/starship.toml (existing one is backed up first)
 #   - Safe to re-run (idempotent)
 
 set -euo pipefail
@@ -185,6 +186,126 @@ install_dotfile() {  # install_dotfile <url> <dest>
 }
 
 # ---------------------------------------------------------------------------
+# starship.toml (~/.config/starship.toml), with backup
+# ---------------------------------------------------------------------------
+install_starship_config() {
+  local dest="$HOME/.config/starship.toml" tmp
+  tmp="$(mktemp)"
+  cat > "$tmp" <<'STARSHIP_EOF'
+"$schema" = 'https://starship.rs/config-schema.json'
+add_newline = true
+
+# Line 1: path + language/tool modules. Line 2: status + prompt character
+format = "$directory$os$nodejs$rust$golang$php$python$docker_context$status$character"
+
+# Git info and duration on the right
+right_format = "$git_branch$git_status$cmd_duration"
+
+[os]
+disabled = true
+format = "[$symbol](#blue) "
+
+[os.symbols]
+Ubuntu = "󰕈"
+Artix = "󰣇"
+Arch = "󰣇"
+CachyOS = "󰣇"
+Macos = ""
+
+[directory]
+format = "[$path]($style)[$read_only]($read_only_style) "
+style = "bold cyan"
+truncation_length = 3
+truncation_symbol = "…/"
+truncate_to_repo = false
+fish_style_pwd_dir_length = 1
+repo_root_style = "bold underline cyan"
+before_repo_root_style = "dimmed cyan"
+read_only = " 󰌾"
+read_only_style = "red"
+
+[directory.substitutions]
+"Documents" = "󰈙 "
+"Downloads" = " "
+"projects" = "󰲋 "
+# Replace with your own frequently used paths:
+"~/work/company-monorepo" = "󰏗 mono"
+
+[git_branch]
+symbol = ""
+format = "[$symbol $branch](bold purple) "
+truncation_length = 20
+truncation_symbol = "…"
+
+[git_status]
+format = "($ahead_behind$staged$modified$untracked$deleted$conflicted)"
+ahead = "[⇡$count ](bold cyan)"
+behind = "[⇣$count ](bold cyan)"
+diverged = "[⇡$ahead_count⇣$behind_count ](bold cyan)"
+staged = "[+$count ](bold green)"
+modified = "[●$count ](bold yellow)"
+untracked = "[?$count ](bold white)"
+deleted = "[✘$count ](bold red)"
+conflicted = "[⚡$count ](bold red)"
+
+[nodejs]
+symbol = "󰎙 "
+format = "[$symbol$version](bold green) "
+
+[rust]
+symbol = "󱘗 "
+format = "[$symbol$version](bold red) "
+
+[golang]
+symbol = "󰟓 "
+format = "[$symbol$version](bold cyan) "
+
+[php]
+symbol = "󰌟 "
+format = "[$symbol$version](bold purple) "
+
+[python]
+symbol = "󱔎 "
+format = '[$symbol($virtualenv )](bold yellow)'
+
+[docker_context]
+symbol = "󰡨 "
+format = "[$symbol$context](bold blue) "
+only_with_files = true
+
+[cmd_duration]
+min_time = 3000
+format = " [$duration](bold yellow)"
+
+[status]
+disabled = false
+format = "[$status ](bold red)"
+recognize_signal_code = true
+pipestatus = false
+
+[character]
+success_symbol = "[❯](green)"
+error_symbol = "[❯](red)"
+vimcmd_symbol = "[❮](blue)"
+format = "$symbol "
+STARSHIP_EOF
+
+  mkdir -p "$HOME/.config"
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    if cmp -s "$tmp" "$dest" 2>/dev/null; then
+      log "$dest already up to date"
+      rm -f "$tmp"
+      return 0
+    fi
+    mv "$dest" "${dest}.bak.${TS}"
+    log "Backed up existing $dest -> ${dest}.bak.${TS}"
+  fi
+  mv "$tmp" "$dest"
+  chmod 644 "$dest"
+  log "Installed $dest"
+}
+
+# ---------------------------------------------------------------------------
 # nano -> vi wrapper
 #   /usr/local/bin precedes /usr/bin in PATH on all major distros, so this
 #   shadows the real nano (the real package is left untouched).
@@ -328,6 +449,10 @@ else
   fi
 fi
 
+# starship config (~/.config/starship.toml)
+log "Installing starship config..."
+install_starship_config
+
 # Wire starship into ~/.bashrc. Must come AFTER the .bashrc dotfile step,
 # since that step replaces ~/.bashrc. Idempotent.
 if have starship; then
@@ -342,9 +467,6 @@ EOF
     log "Added starship init to ~/.bashrc"
   else
     log "starship init already present in ~/.bashrc (or no ~/.bashrc)"
-  fi
-  if [ ! -f "$HOME/.config/starship.toml" ]; then
-    warn "starship.toml not found at ~/.config/starship.toml (default prompt will be used)"
   fi
 fi
 
@@ -365,6 +487,11 @@ verify() {
     printf '    \033[1;32m✓\033[0m %-6s %s (wrapper to vi)\n' "nano" "$(command -v nano)"
   else
     printf '    \033[1;31m✗\033[0m %-6s wrapper not installed\n' "nano"
+  fi
+  if [ -f "$HOME/.config/starship.toml" ]; then
+    printf '    \033[1;32m✓\033[0m %-6s %s\n' "config" "$HOME/.config/starship.toml"
+  else
+    printf '    \033[1;31m✗\033[0m %-6s starship.toml not found\n' "config"
   fi
 }
 verify
