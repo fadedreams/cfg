@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 #
-# install.sh — bootstrap tmux, vim, and shell configs on (almost) any Linux box
+# f.sh — bootstrap tmux, vim, and shell configs on (almost) any Linux box
+#        (fast variant: NO package index refresh, NO upgrades)
 #
-# Usage (one-liner, on any fresh server):
-#   curl -fsSL https://raw.githubusercontent.com/fadedreams/cfg/refs/heads/main/install.sh | bash
-# or:
-#   wget -qO- https://raw.githubusercontent.com/fadedreams/cfg/refs/heads/main/install.sh | bash
+# Usage:
+#   bash <(curl -fsSL https://raw.githubusercontent.com/fadedreams/cfg/refs/heads/main/f.sh) && source ~/.bashrc
 #
 # What it does:
 #   - Installs tmux and vim with the right package manager
@@ -16,7 +15,10 @@
 #   - Backs up any existing dotfiles to <file>.bak.<timestamp>
 #   - Installs the CLI toolset used by the tmux/vim config: xclip, fzf, fd,
 #     ripgrep, sesh and starship (package manager first, GitHub release
-#     binary as fallback), then wires starship into ~/.bashrc
+#     binary as fallback, official installer as a last resort for starship)
+#   - Makes sure ~/.local/bin is on PATH in ~/.bashrc (BEFORE the starship
+#     init runs, otherwise `command -v starship` fails and no prompt shows)
+#   - Makes sure ~/.bashrc initialises starship (only if it doesn't already)
 #   - Writes ~/.config/starship.toml (existing one is backed up first)
 #   - Safe to re-run (idempotent)
 
@@ -25,8 +27,8 @@ set -euo pipefail
 # Fully non-interactive apt installs (no debconf prompts, no confirmation)
 export DEBIAN_FRONTEND=noninteractive
 
-# ~/.local/bin holds fallback binaries (sesh, etc). Make sure it's on PATH for
-# the rest of this script's run, so `command -v` and verify() actually find it.
+# ~/.local/bin holds fallback binaries (sesh, starship, etc). Make sure it's on
+# PATH for the rest of this script's run, so `command -v` and verify() find it.
 export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
 
 TMUX_CONF_URL="https://raw.githubusercontent.com/fadedreams/tmux/refs/heads/main/tmux.conf"
@@ -187,6 +189,8 @@ install_dotfile() {  # install_dotfile <url> <dest>
 
 # ---------------------------------------------------------------------------
 # starship.toml (~/.config/starship.toml), with backup
+#   NOTE: no right_format on purpose. In bash, a right prompt only works with
+#   ble.sh loaded; without it those modules would silently disappear.
 # ---------------------------------------------------------------------------
 install_starship_config() {
   local dest="$HOME/.config/starship.toml" tmp
@@ -195,15 +199,11 @@ install_starship_config() {
 "$schema" = 'https://starship.rs/config-schema.json'
 add_newline = true
 
-# Line 1: path + language/tool modules. Line 2: status + prompt character
-format = "$directory$os$nodejs$rust$golang$php$python$docker_context$status$character"
-
-# Git info and duration on the right
-right_format = "$git_branch$git_status$cmd_duration"
+format = "$directory$os$git_branch$git_status$nodejs$rust$golang$php$python$docker_context$cmd_duration$status$character"
 
 [os]
 disabled = true
-format = "[$symbol](#blue) "
+format = "[$symbol](blue) "
 
 [os.symbols]
 Ubuntu = "󰕈"
@@ -275,7 +275,7 @@ only_with_files = true
 
 [cmd_duration]
 min_time = 3000
-format = " [$duration](bold yellow)"
+format = " [$duration](bold yellow) "
 
 [status]
 disabled = false
@@ -333,6 +333,59 @@ EOF
   rm -f "$tmp"
 
   hash -r 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------------------
+# ~/.bashrc wiring (must run AFTER the .bashrc dotfile step, which replaces it)
+# ---------------------------------------------------------------------------
+
+# Put ~/.local/bin on PATH at the TOP of ~/.bashrc, unless the file already
+# exports it somewhere. Without this, `command -v starship` in .bashrc fails
+# when starship lives in ~/.local/bin, and the prompt silently never loads.
+ensure_local_bin_path() {
+  local rc="$HOME/.bashrc" tmp
+  [ -f "$rc" ] || touch "$rc"
+
+  if grep -qE 'PATH=.*\.local/bin' "$rc" || grep -q '# >>> local-bin-path >>>' "$rc"; then
+    log "~/.local/bin already on PATH in $rc"
+    return 0
+  fi
+
+  tmp="$(mktemp)"
+  {
+    cat <<'EOF'
+# >>> local-bin-path >>>
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
+# <<< local-bin-path <<<
+
+EOF
+    cat "$rc"
+  } > "$tmp"
+  mv "$tmp" "$rc"
+  chmod 644 "$rc"
+  log "Added ~/.local/bin PATH block to top of $rc"
+}
+
+# Add the starship init only if .bashrc doesn't initialise it already.
+ensure_starship_init() {
+  local rc="$HOME/.bashrc"
+  have starship || { warn "starship binary not found; skipping prompt init"; return 0; }
+  [ -f "$rc" ] || touch "$rc"
+
+  if grep -q 'starship init bash' "$rc"; then
+    log "starship init already present in $rc"
+    return 0
+  fi
+
+  cat >> "$rc" <<'EOF'
+
+# >>> starship >>>
+if [[ $- == *i* ]] && command -v starship >/dev/null 2>&1; then
+  eval "$(starship init bash)"
+fi
+# <<< starship <<<
+EOF
+  log "Added starship init to $rc"
 }
 
 # ---------------------------------------------------------------------------
@@ -436,7 +489,7 @@ else
   fi
 fi
 
-# starship (package manager first, then GitHub release binary)
+# starship: package manager -> GitHub release -> official installer
 if have starship; then
   log "starship already installed"
 else
@@ -444,8 +497,15 @@ else
     warn "Package install of starship failed; trying GitHub release..."
     if [ -n "$ARCH_RUST" ]; then
       gh_install "starship/starship" "${ARCH_RUST}-unknown-linux-musl\.tar\.gz$" "starship" \
-        || warn "Could not install starship"
+        || warn "GitHub release failed for starship"
     fi
+  fi
+  if ! have starship; then
+    warn "Trying the official starship installer..."
+    mkdir -p "$HOME/.local/bin"
+    fetch_stdout "https://starship.rs/install.sh" \
+      | sh -s -- -y -b "$HOME/.local/bin" </dev/null \
+      || warn "Could not install starship"
   fi
 fi
 
@@ -453,22 +513,9 @@ fi
 log "Installing starship config..."
 install_starship_config
 
-# Wire starship into ~/.bashrc. Must come AFTER the .bashrc dotfile step,
-# since that step replaces ~/.bashrc. Idempotent.
-if have starship; then
-  if [ -f "$HOME/.bashrc" ] && ! grep -q 'starship init bash' "$HOME/.bashrc"; then
-    cat >> "$HOME/.bashrc" <<'EOF'
-
-# >>> starship >>>
-export PATH="$HOME/.local/bin:$PATH"
-eval "$(starship init bash)"
-# <<< starship <<<
-EOF
-    log "Added starship init to ~/.bashrc"
-  else
-    log "starship init already present in ~/.bashrc (or no ~/.bashrc)"
-  fi
-fi
+# Wire up ~/.bashrc (after the .bashrc dotfile step; both are idempotent)
+ensure_local_bin_path
+ensure_starship_init
 
 # ---------------------------------------------------------------------------
 # 4. Verify
@@ -478,26 +525,32 @@ verify() {
   local t
   for t in tmux vim xclip fzf fd rg sesh starship; do
     if have "$t"; then
-      printf '    \033[1;32m✓\033[0m %-6s %s\n' "$t" "$(command -v "$t")"
+      printf '    \033[1;32m✓\033[0m %-8s %s\n' "$t" "$(command -v "$t")"
     else
-      printf '    \033[1;31m✗\033[0m %-6s not found\n' "$t"
+      printf '    \033[1;31m✗\033[0m %-8s not found\n' "$t"
     fi
   done
   if [ -x /usr/local/bin/nano ]; then
-    printf '    \033[1;32m✓\033[0m %-6s %s (wrapper to vi)\n' "nano" "$(command -v nano)"
+    printf '    \033[1;32m✓\033[0m %-8s %s (wrapper to vi)\n' "nano" "$(command -v nano)"
   else
-    printf '    \033[1;31m✗\033[0m %-6s wrapper not installed\n' "nano"
+    printf '    \033[1;31m✗\033[0m %-8s wrapper not installed\n' "nano"
   fi
   if [ -f "$HOME/.config/starship.toml" ]; then
-    printf '    \033[1;32m✓\033[0m %-6s %s\n' "config" "$HOME/.config/starship.toml"
+    printf '    \033[1;32m✓\033[0m %-8s %s\n' "config" "$HOME/.config/starship.toml"
   else
-    printf '    \033[1;31m✗\033[0m %-6s starship.toml not found\n' "config"
+    printf '    \033[1;31m✗\033[0m %-8s starship.toml not found\n' "config"
+  fi
+  if grep -q 'starship init bash' "$HOME/.bashrc" 2>/dev/null; then
+    printf '    \033[1;32m✓\033[0m %-8s starship init found in ~/.bashrc\n' "bashrc"
+  else
+    printf '    \033[1;31m✗\033[0m %-8s no starship init in ~/.bashrc\n' "bashrc"
+  fi
+  if grep -qE 'PATH=.*\.local/bin' "$HOME/.bashrc" 2>/dev/null; then
+    printf '    \033[1;32m✓\033[0m %-8s ~/.local/bin PATH export in ~/.bashrc\n' "bashrc"
+  else
+    printf '    \033[1;31m✗\033[0m %-8s no ~/.local/bin PATH export in ~/.bashrc\n' "bashrc"
   fi
 }
 verify
 
 log "Done. Start a new shell or run: source ~/.bashrc"
-case ":$PATH:" in
-  *":$HOME/.local/bin:"*) : ;;
-  *) warn "Add ~/.local/bin to your PATH if it isn't already (your .bashrc may handle this)." ;;
-esac
