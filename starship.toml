@@ -1,0 +1,368 @@
+
+"$schema" = "https://starship.rs/config-schema.json"
+add_newline = true
+scan_timeout = 100          # ms, default is 30
+command_timeout = 500       # ms. Lowered from 2000 so slow modules fail fast instead of stalling the prompt.
+                            # Profile with: STARSHIP_LOG=trace starship timings
+
+# Line 1: os + ssh identity + path + git + badges (proxy, prod, .env, vault, awsume) + jobs + shlvl + sudo + status
+# Line 2: languages + infra contexts + shell + prompt character
+# To show ssh keys / git user / custom stash count, add
+#   ${custom.sshkeys}${custom.gituser}${custom.git_stash}
+# before $jobs (stash is already covered by git_status' $stashed)
+# Removed for speed/noise: $package, $buf, $helm, $pulumi
+
+# 2 lines
+format = """
+$os($username$hostname )$directory$git_branch$git_commit$git_state$git_status$git_metrics${custom.proxy}${custom.production}${custom.dotenv}${custom.vault}${custom.awsume}$jobs$shlvl$sudo$status
+$nodejs$deno$rust$golang$php$java$ruby$python${custom.venv_name}$nix_shell$docker_context$container$terraform$kubernetes$aws$gcloud$shell$character"""
+
+# 1 line
+#format = """
+#$os($username$hostname )$directory$git_branch$git_commit$git_state$git_status$git_metrics${custom.proxy}${custom.production}${custom.dotenv}${custom.vault}${custom.awsume}$jobs$shlvl$sudo$status\
+#$nodejs$deno$rust$golang$php$java$ruby$python${custom.venv_name}$nix_shell$docker_context$container$terraform$kubernetes$aws$gcloud$shell$character"""
+
+# Command duration and clock on the right
+right_format = "$cmd_duration$time"
+
+# Shown on continuation lines of multiline commands
+continuation_prompt = "[│](dimmed cyan) "
+
+# ─── Layout helpers ──────────────────────────────────────────────
+
+[os]
+disabled = false
+format = "[$symbol]($style)"
+style = "bold blue"
+
+[os.symbols]
+Ubuntu = "󰕈 "
+Debian = "󰣚 "
+Fedora = "󰣛 "
+NixOS = "󱄅 "
+Artix = "󰣇 "
+Arch = "󰣇 "
+CachyOS = "󰣇 "
+Linux = "󰌽 "
+Macos = " "
+Windows = "󰍲 "
+
+[username]
+show_always = false
+format = "[$user]($style)"
+style_user = "bold yellow"
+style_root = "bold red"
+
+[hostname]
+ssh_only = true
+trim_at = "."
+format = "[@$hostname](bold yellow)"
+
+[directory]
+format = "[$path]($style)[$read_only]($read_only_style) "
+style = "bold cyan"
+truncation_length = 3
+truncation_symbol = "…/"
+truncate_to_repo = false
+fish_style_pwd_dir_length = 1
+repo_root_style = "bold underline cyan"
+before_repo_root_style = "dimmed cyan"
+read_only = " 󰌾"
+read_only_style = "red"
+
+[directory.substitutions]
+"Documents" = "󰈙 "
+"Downloads" = "󰉍 "
+"projects" = "󰲋 "
+# Replace with your own frequently used paths:
+"~/work/company-monorepo" = "󰏗 mono"
+
+# ─── Git ─────────────────────────────────────────────────────────
+
+[git_branch]
+symbol = ""
+format = "[$branch](bold purple) "
+truncation_length = 20
+truncation_symbol = "…"
+
+[git_commit]
+only_detached = true
+tag_disabled = false
+tag_symbol = "󰓹 "
+format = "[$hash$tag]($style) "
+style = "bold purple"
+
+[git_state]
+format = '\([$state( $progress_current/$progress_total)]($style)\) '
+style = "bold yellow"
+
+[git_status]
+format = "($ahead_behind$staged$modified$untracked$deleted$conflicted$stashed)"
+ahead = "[⇡$count ](bold cyan)"
+behind = "[⇣$count ](bold cyan)"
+diverged = "[⇡$ahead_count⇣$behind_count ](bold cyan)"
+staged = "[+$count ](bold green)"
+modified = "[●$count ](bold yellow)"
+untracked = "[?$count ](bold white)"
+deleted = "[✘$count ](bold red)"
+conflicted = "[⚡$count ](bold red)"
+stashed = "[≡$count ](bold cyan)"
+
+# +N/-N line counts are expensive in large repos, so disabled by default.
+# Set disabled = false for a "detailed" preset.
+[git_metrics]
+disabled = true
+added_style = "bold green"
+deleted_style = "bold red"
+only_nonzero_diffs = true
+format = '([+$added]($added_style) )([-$deleted]($deleted_style) )'
+
+# ─── Languages / runtimes ────────────────────────────────────────
+
+[nodejs]
+symbol = "󰎙 "
+format = "[$symbol$version](bold green) "
+
+[deno]
+symbol = "🦕 "
+format = "[$symbol$version](bold green) "
+
+[rust]
+symbol = "󱘗 "
+format = "[$symbol$version](bold red) "
+
+[golang]
+symbol = "󰟓 "
+format = "[$symbol$version](bold cyan) "
+
+[php]
+symbol = "󰌟 "
+format = "[$symbol$version](bold purple) "
+
+[java]
+symbol = "󰬷 "
+format = "[$symbol$version](bold red) "
+
+[ruby]
+symbol = "󰴭 "
+format = "[$symbol$version](bold red) "
+
+# Version only: the venv name is shown by custom.venv_name
+[python]
+symbol = "󱔎 "
+format = "[$symbol$version](bold yellow) "
+version_format = "v${raw}"
+
+[nix_shell]
+symbol = "󱄅 "
+format = "[$symbol$state( \\($name\\))]($style) "
+style = "bold blue"
+
+# ─── Infra / cloud ───────────────────────────────────────────────
+
+[docker_context]
+symbol = "󰡨 "
+format = "[$symbol$context](bold blue) "
+only_with_files = true
+
+[container]
+disabled = false
+symbol = "⬢ "
+format = "[$symbol$name]($style) "
+style = "bold red"
+
+[terraform]
+symbol = "󱁢 "
+format = "[$symbol$workspace]($style) "
+style = "bold purple"
+
+[kubernetes]
+disabled = false
+symbol = "󱃾 "
+format = "[$symbol$context( \\($namespace\\))]($style) "
+style = "bold blue"
+
+# First matching rule wins, so keep prod before staging
+[[kubernetes.contexts]]
+context_pattern = ".*prod.*"
+style = "bold white bg:red"
+symbol = "󱃾 PROD "
+
+[[kubernetes.contexts]]
+context_pattern = ".*stag.*"
+style = "bold yellow"
+symbol = "󱃾 STAGE "
+
+[aws]
+symbol = "󰸏 "
+format = '[$symbol$profile( \($region\))]($style) '
+style = "bold yellow"
+
+[aws.profile_aliases]
+company-production = "PROD"
+company-staging = "stage"
+
+[gcloud]
+symbol = "󰊭 "
+format = '[$symbol$active( \($region\))( @$project)]($style) '
+style = "bold blue"
+
+# ─── Custom modules ──────────────────────────────────────────────
+
+[custom.venv_name]
+description = "Active Python venv name (parent dir name for .venv/venv)"
+when = '[ -n "$VIRTUAL_ENV" ]'
+command = '''
+n=$(basename "$VIRTUAL_ENV")
+if [ "$n" = ".venv" ] || [ "$n" = "venv" ]; then
+  n=$(basename "$(dirname "$VIRTUAL_ENV")")
+fi
+printf '%s' "$n"
+'''
+shell = ["sh"]
+symbol = "󰌠 "
+style = "bold yellow"
+format = "[\\($symbol$output\\)]($style) "
+
+[custom.git_stash]
+description = "Number of git stashes (alternative to git_status $stashed)"
+when = 'git rev-parse --verify -q refs/stash >/dev/null 2>&1'
+command = 'git stash list | wc -l | tr -d " "'
+shell = ["sh"]
+symbol = "≡ "
+style = "bold cyan"
+format = "[$symbol$output]($style) "
+
+# Only warns when a .env exists inside a Git repo and is NOT ignored
+[custom.dotenv]
+description = "Warn when .env exists and is not ignored"
+when = 'test -f .env && git rev-parse --is-inside-work-tree >/dev/null 2>&1 && ! git check-ignore -q .env'
+shell = ["sh"]
+symbol = "⚠ TRACKED .env"
+style = "bold white bg:red"
+format = "[ $symbol ]($style) "
+
+[custom.vault]
+description = "Badge when VAULT_TOKEN is exported"
+when = '[ -n "$VAULT_TOKEN" ]'
+command = "printf vault"
+shell = ["sh"]
+symbol = "󰦝 "
+style = "bold yellow"
+format = "[$symbol$output]($style) "
+
+# $aws already shows the profile, so this is only an unmistakable warning
+[custom.awsume]
+description = "Warning badge when an awsume session is active"
+when = '[ -n "$AWSUME_EXPIRATION" ]'
+command = "printf ASSUMED"
+shell = ["sh"]
+symbol = "󰸏 "
+style = "bold red"
+format = "[$symbol$output]($style) "
+
+[custom.proxy]
+description = "Red badge whenever an HTTP/HTTPS/ALL proxy is exported"
+# Checks both upper- and lower-case forms; curl, pip, apt etc. read the lowercase ones
+when = '[ -n "${HTTPS_PROXY}${HTTP_PROXY}${ALL_PROXY}${https_proxy}${http_proxy}${all_proxy}" ]'
+# Print the active proxy with scheme and credentials stripped, e.g. "proxy.corp:3128"
+command = '''
+p="${HTTPS_PROXY:-${HTTP_PROXY:-${ALL_PROXY:-${https_proxy:-${http_proxy:-${all_proxy}}}}}}"
+printf '%s' "$p" | sed -E 's#^[A-Za-z0-9+.-]+://##; s#^[^@/]*@##; s#/+$##'
+'''
+shell = ["sh"]
+symbol = "󰒍 "
+style = "bold red"
+format = "[$symbol$output]($style) "
+
+[custom.production]
+description = "Production environment warning"
+when = '''
+case "${ENVIRONMENT}:${AWS_PROFILE}:${AWSUME_PROFILE}:${TF_WORKSPACE}" in
+  *production*|*prod*) exit 0 ;;
+esac
+exit 1
+'''
+command = "printf PROD"
+shell = ["sh"]
+symbol = "󰐥 "
+style = "bold white bg:red"
+format = "[ $symbol$output ]($style) "
+
+[custom.sshkeys]
+description = "Keys currently loaded in ssh-agent"
+when = 'ssh-add -l >/dev/null 2>&1'
+command = '''
+ssh-add -l | awk '{print $3}' | xargs -n1 basename | paste -sd, -
+'''
+shell = ["sh"]
+symbol = "󰌆 "
+style = "bold yellow"
+format = "[$symbol$output]($style) "
+
+[custom.gituser]
+description = "Git author email for the current repo"
+when = 'git rev-parse --is-inside-work-tree >/dev/null 2>&1'
+command = 'git config user.email'
+shell = ["sh"]
+symbol = "󰊢 "
+style = "bold blue"
+format = "[$symbol$output]($style) "
+
+# ─── Shell state ─────────────────────────────────────────────────
+
+[jobs]
+symbol = "󰒓 "
+number_threshold = 1
+format = "[$symbol$number]($style) "
+style = "bold yellow"
+
+[shlvl]
+disabled = false
+threshold = 2
+symbol = "↕"
+format = "[$symbol$shlvl]($style) "
+style = "bold yellow"
+
+[shell]
+disabled = false
+# The trailing space lives in the indicators (not the format) so zsh leaves no gap
+bash_indicator = "bash "
+fish_indicator = "fish "
+zsh_indicator = ""
+format = "[$indicator]($style)"
+style = "dimmed white"
+
+# Shield instead of key, so it no longer clashes with custom.sshkeys
+[sudo]
+disabled = false
+symbol = "󰒃 "
+format = "[$symbol]($style)"
+style = "bold red"
+
+[cmd_duration]
+min_time = 1000
+show_notifications = false
+format = " [$duration](bold yellow)"
+
+[time]
+disabled = false
+time_format = "%H:%M"
+format = " [$time](dimmed white)"
+
+[status]
+disabled = false
+symbol = "󰅙 "
+format = "[$symbol$status]($style) "
+style = "bold red"
+recognize_signal_code = true
+map_symbol = true
+pipestatus = true
+pipestatus_separator = "│"
+pipestatus_format = '\[$pipestatus\] => [$symbol$status]($style) '
+
+[character]
+success_symbol = "[❯](green)"
+error_symbol = "[❯](red)"
+vimcmd_symbol = "[❮](blue)"
+format = "$symbol "
