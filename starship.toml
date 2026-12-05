@@ -326,8 +326,7 @@ style = "bold yellow"
 
 [shell]
 disabled = false
-# The trailing space lives in the indicators (not the format) so zsh leaves no gap
-# bash_indicator = "bash "
+bash_indicator = ""
 fish_indicator = "fish "
 zsh_indicator = ""
 format = "[$indicator]($style)"
