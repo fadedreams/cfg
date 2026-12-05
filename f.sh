@@ -34,6 +34,7 @@ export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
 TMUX_CONF_URL="https://raw.githubusercontent.com/fadedreams/tmux/refs/heads/main/tmux.conf"
 VIMRC_URL="https://raw.githubusercontent.com/fadedreams/vimrc/refs/heads/main/.vimrc"
 BASHRC_URL="https://raw.githubusercontent.com/fadedreams/bashrc/refs/heads/main/.bashrc"
+STARSHIP_CONF_URL="${STARSHIP_CONF_URL:-https://raw.githubusercontent.com/fadedreams/cfg/refs/heads/main/starship.toml}"
 
 TS="$(date +%Y%m%d-%H%M%S)"
 
@@ -188,121 +189,21 @@ install_dotfile() {  # install_dotfile <url> <dest>
 }
 
 # ---------------------------------------------------------------------------
-# starship.toml (~/.config/starship.toml), with backup
-#   NOTE: no right_format on purpose. In bash, a right prompt only works with
-#   ble.sh loaded; without it those modules would silently disappear.
+# starship.toml: downloaded from your repo (existing one is backed up first)
+#   Push your starship.toml to fadedreams/cfg (or override STARSHIP_CONF_URL).
+#   NOTE: bash only draws `right_format` when ble.sh is loaded; without it
+#   those modules (e.g. cmd_duration, time) are silently not shown.
 # ---------------------------------------------------------------------------
 install_starship_config() {
-  local dest="$HOME/.config/starship.toml" tmp
-  tmp="$(mktemp)"
-  cat > "$tmp" <<'STARSHIP_EOF'
-"$schema" = 'https://starship.rs/config-schema.json'
-add_newline = true
-
-format = "$directory$os$git_branch$git_status$nodejs$rust$golang$php$python$docker_context$cmd_duration$status$character"
-
-[os]
-disabled = true
-format = "[$symbol](blue) "
-
-[os.symbols]
-Ubuntu = "󰕈"
-Artix = "󰣇"
-Arch = "󰣇"
-CachyOS = "󰣇"
-Macos = ""
-
-[directory]
-format = "[$path]($style)[$read_only]($read_only_style) "
-style = "bold cyan"
-truncation_length = 3
-truncation_symbol = "…/"
-truncate_to_repo = false
-fish_style_pwd_dir_length = 1
-repo_root_style = "bold underline cyan"
-before_repo_root_style = "dimmed cyan"
-read_only = " 󰌾"
-read_only_style = "red"
-
-[directory.substitutions]
-"Documents" = "󰈙 "
-"Downloads" = " "
-"projects" = "󰲋 "
-# Replace with your own frequently used paths:
-"~/work/company-monorepo" = "󰏗 mono"
-
-[git_branch]
-symbol = ""
-format = "[$symbol $branch](bold purple) "
-truncation_length = 20
-truncation_symbol = "…"
-
-[git_status]
-format = "($ahead_behind$staged$modified$untracked$deleted$conflicted)"
-ahead = "[⇡$count ](bold cyan)"
-behind = "[⇣$count ](bold cyan)"
-diverged = "[⇡$ahead_count⇣$behind_count ](bold cyan)"
-staged = "[+$count ](bold green)"
-modified = "[●$count ](bold yellow)"
-untracked = "[?$count ](bold white)"
-deleted = "[✘$count ](bold red)"
-conflicted = "[⚡$count ](bold red)"
-
-[nodejs]
-symbol = "󰎙 "
-format = "[$symbol$version](bold green) "
-
-[rust]
-symbol = "󱘗 "
-format = "[$symbol$version](bold red) "
-
-[golang]
-symbol = "󰟓 "
-format = "[$symbol$version](bold cyan) "
-
-[php]
-symbol = "󰌟 "
-format = "[$symbol$version](bold purple) "
-
-[python]
-symbol = "󱔎 "
-format = '[$symbol($virtualenv )](bold yellow)'
-
-[docker_context]
-symbol = "󰡨 "
-format = "[$symbol$context](bold blue) "
-only_with_files = true
-
-[cmd_duration]
-min_time = 3000
-format = " [$duration](bold yellow) "
-
-[status]
-disabled = false
-format = "[$status ](bold red)"
-recognize_signal_code = true
-pipestatus = false
-
-[character]
-success_symbol = "[❯](green)"
-error_symbol = "[❯](red)"
-vimcmd_symbol = "[❮](blue)"
-format = "$symbol "
-STARSHIP_EOF
-
+  local dest="$HOME/.config/starship.toml"
   mkdir -p "$HOME/.config"
-  if [ -e "$dest" ] || [ -L "$dest" ]; then
-    if cmp -s "$tmp" "$dest" 2>/dev/null; then
-      log "$dest already up to date"
-      rm -f "$tmp"
-      return 0
-    fi
-    mv "$dest" "${dest}.bak.${TS}"
-    log "Backed up existing $dest -> ${dest}.bak.${TS}"
+  if ! install_dotfile "$STARSHIP_CONF_URL" "$dest"; then
+    warn "Could not download $STARSHIP_CONF_URL (is starship.toml pushed to the repo?). Starship will use its defaults."
+    return 0
   fi
-  mv "$tmp" "$dest"
-  chmod 644 "$dest"
-  log "Installed $dest"
+  if grep -q '^right_format' "$dest" && [ ! -f "$HOME/.local/share/blesh/ble.sh" ]; then
+    warn "starship.toml uses right_format but ble.sh is not installed: right-side modules will not show in plain bash."
+  fi
 }
 
 # ---------------------------------------------------------------------------

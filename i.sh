@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 #
-# install.sh — bootstrap tmux, vim, and shell configs on (almost) any Linux box
+# i.sh — bootstrap tmux, vim, and shell configs on (almost) any Linux box
+#        (full variant: refreshes the package index first, NO upgrades)
 #
-# Usage (one-liner, on any fresh server):
-#   curl -fsSL https://raw.githubusercontent.com/fadedreams/cfg/refs/heads/main/install.sh | bash
-# or:
-#   wget -qO- https://raw.githubusercontent.com/fadedreams/cfg/refs/heads/main/install.sh | bash
+# Usage:
+#   bash <(curl -fsSL https://raw.githubusercontent.com/fadedreams/cfg/refs/heads/main/i.sh) && source ~/.bashrc
 #
 # What it does:
 #   - Refreshes the package index (no upgrades) with the right package manager
@@ -17,7 +16,11 @@
 #   - Backs up any existing dotfiles to <file>.bak.<timestamp>
 #   - Installs the CLI toolset used by the tmux/vim config: xclip, fzf, fd,
 #     ripgrep, sesh and starship (package manager first, GitHub release
-#     binary as fallback), then wires starship into ~/.bashrc
+#     binary as fallback, official installer as a last resort for starship)
+#   - Makes sure ~/.local/bin is on PATH in ~/.bashrc (BEFORE the starship
+#     init runs, otherwise `command -v starship` fails and no prompt shows)
+#   - Makes sure ~/.bashrc initialises starship (only if it doesn't already),
+#     and wires ble.sh in correctly if it is installed
 #   - Writes ~/.config/starship.toml (existing one is backed up first)
 #   - Safe to re-run (idempotent)
 
@@ -26,13 +29,14 @@ set -euo pipefail
 # Fully non-interactive apt installs (no debconf prompts, no confirmation)
 export DEBIAN_FRONTEND=noninteractive
 
-# ~/.local/bin holds fallback binaries (sesh, etc). Make sure it's on PATH for
-# the rest of this script's run, so `command -v` and verify() actually find it.
+# ~/.local/bin holds fallback binaries (sesh, starship, etc). Make sure it's on
+# PATH for the rest of this script's run, so `command -v` and verify() find it.
 export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
 
 TMUX_CONF_URL="https://raw.githubusercontent.com/fadedreams/tmux/refs/heads/main/tmux.conf"
 VIMRC_URL="https://raw.githubusercontent.com/fadedreams/vimrc/refs/heads/main/.vimrc"
 BASHRC_URL="https://raw.githubusercontent.com/fadedreams/bashrc/refs/heads/main/.bashrc"
+STARSHIP_CONF_URL="${STARSHIP_CONF_URL:-https://raw.githubusercontent.com/fadedreams/cfg/refs/heads/main/starship.toml}"
 
 TS="$(date +%Y%m%d-%H%M%S)"
 
@@ -98,23 +102,23 @@ pm_update() {
   log "Refreshing package index ($PM) — no upgrades..."
   case "$PM" in
     apt)
-      $SUDO apt-get update -y
+      $SUDO apt-get update -y </dev/null
       ;;
     dnf)
       # `dnf check-update` returns exit code 100 when updates exist, so use makecache
-      $SUDO dnf -y makecache
+      $SUDO dnf -y makecache </dev/null
       ;;
     yum)
-      $SUDO yum -y makecache
+      $SUDO yum -y makecache </dev/null
       ;;
     pacman)
-      $SUDO pacman -Sy --noconfirm
+      $SUDO pacman -Sy --noconfirm </dev/null
       ;;
     zypper)
-      $SUDO zypper --non-interactive refresh
+      $SUDO zypper --non-interactive refresh </dev/null
       ;;
     apk)
-      $SUDO apk update
+      $SUDO apk update </dev/null
       ;;
   esac
   return 0
@@ -124,12 +128,12 @@ pm_update() {
 # pm_install <pkg> ; returns non-zero if it fails (so callers can fall back)
 pm_install() {
   case "$PM" in
-    apt)    $SUDO apt-get install -y --no-install-recommends "$@" ;;
-    dnf)    $SUDO dnf install -y "$@" ;;
-    yum)    $SUDO yum install -y "$@" ;;
-    pacman) $SUDO pacman -S --noconfirm --needed "$@" ;;
-    zypper) $SUDO zypper --non-interactive install "$@" ;;
-    apk)    $SUDO apk add "$@" ;;
+    apt)    $SUDO apt-get install -y --no-install-recommends "$@" </dev/null ;;
+    dnf)    $SUDO dnf install -y "$@" </dev/null ;;
+    yum)    $SUDO yum install -y "$@" </dev/null ;;
+    pacman) $SUDO pacman -S --noconfirm --needed "$@" </dev/null ;;
+    zypper) $SUDO zypper --non-interactive install "$@" </dev/null ;;
+    apk)    $SUDO apk add "$@" </dev/null ;;
   esac
 }
 
@@ -245,25 +249,25 @@ EOF
 }
 
 install_xclip() {
-  if have xclip; then log "xclip already installed"; return; fi
+  if have xclip; then log "xclip already installed"; return 0; fi
   log "Installing xclip..."
   pm_install xclip || warn "xclip not available; clipboard integration may not work"
 }
 
 install_fzf() {
-  if have fzf; then log "fzf already installed"; return; fi
+  if have fzf; then log "fzf already installed"; return 0; fi
   log "Installing fzf..."
   pm_install fzf && return 0
   install_from_release fzf "junegunn/fzf" "linux_${GOARCH}\.tar\.gz$" || true
 }
 
 install_fd() {
-  if have fd; then log "fd already installed"; return; fi
+  if have fd; then log "fd already installed"; return 0; fi
   if have fdfind; then
     log "fd-find already installed, linking fdfind -> fd"
     mkdir -p "$HOME/.local/bin"
     ln -sf "$(command -v fdfind)" "$HOME/.local/bin/fd"
-    return
+    return 0
   fi
   log "Installing fd..."
   if pm_install "$(pkg_name fd)"; then
@@ -278,22 +282,29 @@ install_fd() {
 }
 
 install_ripgrep() {
-  if have rg; then log "ripgrep already installed"; return; fi
+  if have rg; then log "ripgrep already installed"; return 0; fi
   log "Installing ripgrep..."
   pm_install ripgrep && return 0
   install_from_release rg "BurntSushi/ripgrep" "${UNAME_M}-unknown-linux-(musl|gnu)\.tar\.gz$" || true
 }
 
 install_sesh() {
-  if have sesh; then log "sesh already installed"; return; fi
+  if have sesh; then log "sesh already installed"; return 0; fi
   install_from_release sesh "joshmedeski/sesh" "[Ll]inux_(${UNAME_M}|${GOARCH})\.tar\.gz$" || true
 }
 
+# starship: package manager -> GitHub release -> official installer
 install_starship() {
-  if have starship; then log "starship already installed"; return; fi
+  if have starship; then log "starship already installed"; return 0; fi
   log "Installing starship..."
   pm_install starship && return 0
-  install_from_release starship "starship/starship" "${UNAME_M}-unknown-linux-musl\.tar\.gz$" || true
+  install_from_release starship "starship/starship" "${UNAME_M}-unknown-linux-musl\.tar\.gz$" && return 0
+  warn "Trying the official starship installer..."
+  mkdir -p "$HOME/.local/bin"
+  fetch_stdout "https://starship.rs/install.sh" \
+    | sh -s -- -y -b "$HOME/.local/bin" </dev/null \
+    || warn "Could not install starship"
+  return 0
 }
 
 # ---- dotfiles --------------------------------------------------------
@@ -321,143 +332,67 @@ install_dotfile() {
 }
 
 # ---------------------------------------------------------------------------
-# starship.toml (~/.config/starship.toml), with backup
+# starship.toml: downloaded from your repo (existing one is backed up first)
+#   Push your starship.toml to fadedreams/cfg (or override STARSHIP_CONF_URL).
+#   NOTE: bash only draws `right_format` when ble.sh is loaded; without it
+#   those modules (e.g. cmd_duration, time) are silently not shown.
 # ---------------------------------------------------------------------------
 install_starship_config() {
-  local dest="$HOME/.config/starship.toml" tmp
-  tmp="$(mktemp)"
-  cat > "$tmp" <<'STARSHIP_EOF'
-"$schema" = 'https://starship.rs/config-schema.json'
-add_newline = true
-
-# Line 1: path + language/tool modules. Line 2: status + prompt character
-format = "$directory$os$nodejs$rust$golang$php$python$docker_context$status$character"
-
-# Git info and duration on the right
-right_format = "$git_branch$git_status$cmd_duration"
-
-[os]
-disabled = true
-format = "[$symbol](#blue) "
-
-[os.symbols]
-Ubuntu = "󰕈"
-Artix = "󰣇"
-Arch = "󰣇"
-CachyOS = "󰣇"
-Macos = ""
-
-[directory]
-format = "[$path]($style)[$read_only]($read_only_style) "
-style = "bold cyan"
-truncation_length = 3
-truncation_symbol = "…/"
-truncate_to_repo = false
-fish_style_pwd_dir_length = 1
-repo_root_style = "bold underline cyan"
-before_repo_root_style = "dimmed cyan"
-read_only = " 󰌾"
-read_only_style = "red"
-
-[directory.substitutions]
-"Documents" = "󰈙 "
-"Downloads" = " "
-"projects" = "󰲋 "
-# Replace with your own frequently used paths:
-"~/work/company-monorepo" = "󰏗 mono"
-
-[git_branch]
-symbol = ""
-format = "[$symbol $branch](bold purple) "
-truncation_length = 20
-truncation_symbol = "…"
-
-[git_status]
-format = "($ahead_behind$staged$modified$untracked$deleted$conflicted)"
-ahead = "[⇡$count ](bold cyan)"
-behind = "[⇣$count ](bold cyan)"
-diverged = "[⇡$ahead_count⇣$behind_count ](bold cyan)"
-staged = "[+$count ](bold green)"
-modified = "[●$count ](bold yellow)"
-untracked = "[?$count ](bold white)"
-deleted = "[✘$count ](bold red)"
-conflicted = "[⚡$count ](bold red)"
-
-[nodejs]
-symbol = "󰎙 "
-format = "[$symbol$version](bold green) "
-
-[rust]
-symbol = "󱘗 "
-format = "[$symbol$version](bold red) "
-
-[golang]
-symbol = "󰟓 "
-format = "[$symbol$version](bold cyan) "
-
-[php]
-symbol = "󰌟 "
-format = "[$symbol$version](bold purple) "
-
-[python]
-symbol = "󱔎 "
-format = '[$symbol($virtualenv )](bold yellow)'
-
-[docker_context]
-symbol = "󰡨 "
-format = "[$symbol$context](bold blue) "
-only_with_files = true
-
-[cmd_duration]
-min_time = 3000
-format = " [$duration](bold yellow)"
-
-[status]
-disabled = false
-format = "[$status ](bold red)"
-recognize_signal_code = true
-pipestatus = false
-
-[character]
-success_symbol = "[❯](green)"
-error_symbol = "[❯](red)"
-vimcmd_symbol = "[❮](blue)"
-format = "$symbol "
-STARSHIP_EOF
-
+  local dest="$HOME/.config/starship.toml"
   mkdir -p "$HOME/.config"
-  if [ -e "$dest" ] || [ -L "$dest" ]; then
-    if cmp -s "$tmp" "$dest" 2>/dev/null; then
-      log "$dest already up to date"
-      rm -f "$tmp"
-      return 0
-    fi
-    mv "$dest" "${dest}.bak.${TS}"
-    log "Backed up existing $dest -> ${dest}.bak.${TS}"
+  if ! install_dotfile "$STARSHIP_CONF_URL" "$dest"; then
+    warn "Could not download $STARSHIP_CONF_URL (is starship.toml pushed to the repo?). Starship will use its defaults."
+    return 0
   fi
-  mv "$tmp" "$dest"
-  chmod 644 "$dest"
-  log "Installed $dest"
+  if grep -q '^right_format' "$dest" && [ ! -f "$HOME/.local/share/blesh/ble.sh" ]; then
+    warn "starship.toml uses right_format but ble.sh is not installed: right-side modules will not show in plain bash."
+  fi
 }
 
-# ---- optional shell extras (ble.sh / starship) ------------------------
-# Only wires up what is actually installed. Must run AFTER the .bashrc
-# dotfile is installed, since that step overwrites ~/.bashrc.
-configure_shell_extras() {
+# ---- ~/.bashrc wiring ---------------------------------------------------
+# Must run AFTER the .bashrc dotfile is installed, since that step replaces
+# ~/.bashrc. Every step is idempotent.
+
+# Put ~/.local/bin on PATH at the TOP of ~/.bashrc, unless the file already
+# exports it somewhere. Without this, `command -v starship` in .bashrc fails
+# when starship lives in ~/.local/bin, and the prompt silently never loads.
+ensure_local_bin_path() {
   local rc="$HOME/.bashrc" tmp
+  [ -f "$rc" ] || touch "$rc"
+
+  if grep -qE 'PATH=.*\.local/bin' "$rc" || grep -q '# >>> local-bin-path >>>' "$rc"; then
+    log "~/.local/bin already on PATH in $rc"
+    return 0
+  fi
+
+  tmp="$(mktemp)"
+  {
+    cat <<'EOF'
+# >>> local-bin-path >>>
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac
+# <<< local-bin-path <<<
+
+EOF
+    cat "$rc"
+  } > "$tmp"
+  mv "$tmp" "$rc"
+  chmod 644 "$rc"
+  log "Added ~/.local/bin PATH block to top of $rc"
+}
+
+# ble.sh (optional, only if installed): loader at the TOP, starship init in the
+# body (only if .bashrc doesn't already have it; placed BEFORE ble-attach),
+# and ble-attach as the very LAST thing.
+configure_shell_extras() {
+  local rc="$HOME/.bashrc" tmp block
   local blesh="$HOME/.local/share/blesh/ble.sh"
   local has_ble=0 has_starship=0
 
   [ -f "$blesh" ] && has_ble=1
   have starship && has_starship=1
+  [ -f "$rc" ] || touch "$rc"
 
-  if [ "$has_ble" -eq 0 ] && [ "$has_starship" -eq 0 ]; then
-    log "Neither ble.sh nor starship installed; leaving .bashrc as is"
-    return 0
-  fi
-  [ -f "$rc" ] || { warn "$rc not found; skipping shell extras"; return 0; }
-
-  # 1) ble.sh loader goes at the TOP (with --noattach)
+  # 1) ble.sh loader at the TOP (with --noattach)
   if [ "$has_ble" -eq 1 ] && ! grep -q '# >>> blesh-load >>>' "$rc"; then
     tmp="$(mktemp)"
     {
@@ -474,20 +409,34 @@ EOF
     log "Added ble.sh loader to top of $rc"
   fi
 
-  # 2) starship init goes at the BOTTOM
-  if [ "$has_starship" -eq 1 ] && ! grep -q 'starship init bash' "$rc"; then
-    cat >> "$rc" <<'EOF'
-
+  # 2) starship init, only if .bashrc doesn't initialise it already
+  if [ "$has_starship" -eq 1 ]; then
+    if grep -q 'starship init bash' "$rc"; then
+      log "starship init already present in $rc"
+    else
+      block='
 # >>> starship >>>
-export PATH="$HOME/.local/bin:$PATH"
-eval "$(starship init bash)"
-# <<< starship <<<
-EOF
-    log "Added starship init to $rc"
+if [[ $- == *i* ]] && command -v starship >/dev/null 2>&1; then
+  eval "$(starship init bash)"
+fi
+# <<< starship <<<'
+      tmp="$(mktemp)"
+      if grep -q 'ble-attach' "$rc"; then
+        # starship must come BEFORE ble-attach
+        awk -v blk="$block" '/ble-attach/ && !done {print blk; done=1} {print}' "$rc" > "$tmp"
+      else
+        { cat "$rc"; printf '%s\n' "$block"; } > "$tmp"
+      fi
+      mv "$tmp" "$rc"
+      chmod 644 "$rc"
+      log "Added starship init to $rc"
+    fi
+  else
+    warn "starship binary not found; skipping prompt init"
   fi
 
   # 3) ble-attach must be the very LAST thing (after starship)
-  if [ "$has_ble" -eq 1 ] && ! grep -q '# >>> blesh-attach >>>' "$rc"; then
+  if [ "$has_ble" -eq 1 ] && ! grep -q 'ble-attach' "$rc"; then
     cat >> "$rc" <<'EOF'
 
 # >>> blesh-attach >>>
@@ -524,6 +473,18 @@ verify() {
       missing=1
     fi
   done
+  if grep -q 'starship init bash' "$HOME/.bashrc" 2>/dev/null; then
+    printf '  \033[1;32mok\033[0m   starship init in ~/.bashrc\n'
+  else
+    printf '  \033[1;31mmiss\033[0m starship init in ~/.bashrc\n'
+    missing=1
+  fi
+  if grep -qE 'PATH=.*\.local/bin' "$HOME/.bashrc" 2>/dev/null; then
+    printf '  \033[1;32mok\033[0m   ~/.local/bin PATH export in ~/.bashrc\n'
+  else
+    printf '  \033[1;31mmiss\033[0m ~/.local/bin PATH export in ~/.bashrc\n'
+    missing=1
+  fi
   if [ "$missing" -eq 1 ]; then
     warn "Some items are missing (see above)."
   else
@@ -549,6 +510,7 @@ main() {
   install_dotfile "$BASHRC_URL"    "$HOME/.bashrc"
   install_starship_config
 
+  ensure_local_bin_path
   configure_shell_extras
 
   verify
