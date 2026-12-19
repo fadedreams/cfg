@@ -12,6 +12,8 @@
 #   - Installs a /usr/local/bin/nano wrapper so typing `nano` launches vi
 #     (the real nano package is left installed, just shadowed)
 #   - Downloads .tmux.conf, .vimrc, .bashrc from their respective repos
+#   - Writes ~/.config/starship.toml from the copy embedded in this script
+#     (set STARSHIP_CONF_URL to download a different one instead)
 #   - Backs up any existing dotfiles to <file>.bak.<timestamp>
 #   - Installs the CLI toolset used by the tmux/vim config: xclip, fzf, fd,
 #     ripgrep, sesh and starship (package manager first, GitHub release
@@ -19,7 +21,6 @@
 #   - Makes sure ~/.local/bin is on PATH in ~/.bashrc (BEFORE the starship
 #     init runs, otherwise `command -v starship` fails and no prompt shows)
 #   - Makes sure ~/.bashrc initialises starship (only if it doesn't already)
-#   - Writes ~/.config/starship.toml (existing one is backed up first)
 #   - Safe to re-run (idempotent)
 
 set -euo pipefail
@@ -34,7 +35,9 @@ export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
 TMUX_CONF_URL="https://raw.githubusercontent.com/fadedreams/tmux/refs/heads/main/tmux.conf"
 VIMRC_URL="https://raw.githubusercontent.com/fadedreams/vimrc/refs/heads/main/.vimrc"
 BASHRC_URL="https://raw.githubusercontent.com/fadedreams/bashrc/refs/heads/main/.bashrc"
-STARSHIP_CONF_URL="${STARSHIP_CONF_URL:-https://raw.githubusercontent.com/fadedreams/cfg/refs/heads/main/starship.toml}"
+
+# Optional: set to a URL to download starship.toml instead of using the embedded copy
+STARSHIP_CONF_URL="${STARSHIP_CONF_URL:-}"
 
 TS="$(date +%Y%m%d-%H%M%S)"
 
@@ -162,17 +165,10 @@ gh_install() {
 }
 
 # ---------------------------------------------------------------------------
-# Dotfile install with backup
+# Place a file at dest: skip if identical, otherwise back up and replace
 # ---------------------------------------------------------------------------
-install_dotfile() {  # install_dotfile <url> <dest>
-  local url="$1" dest="$2" tmp
-  tmp="$(mktemp)"
-  if ! fetch "$url" "$tmp"; then
-    warn "Failed to download $url"
-    rm -f "$tmp"
-    return 1
-  fi
-
+place_file() {  # place_file <src-tmp> <dest>
+  local tmp="$1" dest="$2"
   if [ -e "$dest" ] || [ -L "$dest" ]; then
     if cmp -s "$tmp" "$dest" 2>/dev/null; then
       log "$dest already up to date"
@@ -182,25 +178,56 @@ install_dotfile() {  # install_dotfile <url> <dest>
     mv "$dest" "${dest}.bak.${TS}"
     log "Backed up existing $dest -> ${dest}.bak.${TS}"
   fi
-
   mv "$tmp" "$dest"
   chmod 644 "$dest"
   log "Installed $dest"
 }
 
 # ---------------------------------------------------------------------------
-# starship.toml: downloaded from your repo (existing one is backed up first)
-#   Push your starship.toml to fadedreams/cfg (or override STARSHIP_CONF_URL).
+# Dotfile install (downloaded) with backup
+# ---------------------------------------------------------------------------
+install_dotfile() {  # install_dotfile <url> <dest>
+  local url="$1" dest="$2" tmp
+  tmp="$(mktemp)"
+  if ! fetch "$url" "$tmp"; then
+    warn "Failed to download $url"
+    rm -f "$tmp"
+    return 1
+  fi
+  place_file "$tmp" "$dest"
+}
+
+# ---------------------------------------------------------------------------
+# starship.toml: embedded in this script by default.
+#   Set STARSHIP_CONF_URL=... to download a different one instead.
 #   NOTE: bash only draws `right_format` when ble.sh is loaded; without it
 #   those modules (e.g. cmd_duration, time) are silently not shown.
 # ---------------------------------------------------------------------------
 install_starship_config() {
-  local dest="$HOME/.config/starship.toml"
+  local dest="$HOME/.config/starship.toml" tmp
   mkdir -p "$HOME/.config"
-  if ! install_dotfile "$STARSHIP_CONF_URL" "$dest"; then
-    warn "Could not download $STARSHIP_CONF_URL (is starship.toml pushed to the repo?). Starship will use its defaults."
-    return 0
+  tmp="$(mktemp)"
+
+  if [ -n "$STARSHIP_CONF_URL" ]; then
+    if ! fetch "$STARSHIP_CONF_URL" "$tmp"; then
+      warn "Could not download $STARSHIP_CONF_URL. Starship will use its defaults."
+      rm -f "$tmp"
+      return 0
+    fi
+  else
+    cat > "$tmp" <<'STARSHIP_TOML'
+# >>> PASTE YOUR NEW starship.toml CONTENTS HERE (replace this line) <<<
+STARSHIP_TOML
+
+    if grep -q '>>> PASTE YOUR NEW' "$tmp"; then
+      warn "Embedded starship.toml is still the placeholder; skipping starship config."
+      rm -f "$tmp"
+      return 0
+    fi
   fi
+
+  place_file "$tmp" "$dest"
+
   if grep -q '^right_format' "$dest" && [ ! -f "$HOME/.local/share/blesh/ble.sh" ]; then
     warn "starship.toml uses right_format but ble.sh is not installed: right-side modules will not show in plain bash."
   fi
@@ -216,7 +243,7 @@ install_nano_wrapper() {
   tmp="$(mktemp)"
   cat > "$tmp" <<'EOF'
 #!/bin/sh
-# nano -> vi wrapper (installed by install.sh)
+# nano -> vi wrapper (installed by f.sh)
 if command -v vi >/dev/null 2>&1; then
   exec vi "$@"
 else

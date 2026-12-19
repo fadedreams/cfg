@@ -13,6 +13,8 @@
 #   - Installs a /usr/local/bin/nano wrapper so typing `nano` launches vi
 #     (the real nano package is left installed, just shadowed)
 #   - Downloads .tmux.conf, .vimrc, .bashrc from their respective repos
+#   - Writes ~/.config/starship.toml from the copy embedded in this script
+#     (set STARSHIP_CONF_URL to download a different one instead)
 #   - Backs up any existing dotfiles to <file>.bak.<timestamp>
 #   - Installs the CLI toolset used by the tmux/vim config: xclip, fzf, fd,
 #     ripgrep, sesh and starship (package manager first, GitHub release
@@ -21,7 +23,6 @@
 #     init runs, otherwise `command -v starship` fails and no prompt shows)
 #   - Makes sure ~/.bashrc initialises starship (only if it doesn't already),
 #     and wires ble.sh in correctly if it is installed
-#   - Writes ~/.config/starship.toml (existing one is backed up first)
 #   - Safe to re-run (idempotent)
 
 set -euo pipefail
@@ -36,7 +37,9 @@ export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
 TMUX_CONF_URL="https://raw.githubusercontent.com/fadedreams/tmux/refs/heads/main/tmux.conf"
 VIMRC_URL="https://raw.githubusercontent.com/fadedreams/vimrc/refs/heads/main/.vimrc"
 BASHRC_URL="https://raw.githubusercontent.com/fadedreams/bashrc/refs/heads/main/.bashrc"
-STARSHIP_CONF_URL="${STARSHIP_CONF_URL:-https://raw.githubusercontent.com/fadedreams/cfg/refs/heads/main/starship.toml}"
+
+# Optional: set to a URL to download starship.toml instead of using the embedded copy
+STARSHIP_CONF_URL="${STARSHIP_CONF_URL:-}"
 
 TS="$(date +%Y%m%d-%H%M%S)"
 
@@ -228,7 +231,7 @@ install_nano_wrapper() {
   tmp="$(mktemp)"
   cat > "$tmp" <<'EOF'
 #!/bin/sh
-# nano -> vi wrapper (installed by install.sh)
+# nano -> vi wrapper (installed by i.sh)
 if command -v vi >/dev/null 2>&1; then
   exec vi "$@"
 else
@@ -308,17 +311,11 @@ install_starship() {
 }
 
 # ---- dotfiles --------------------------------------------------------
-# install_dotfile <url> <dest>
-install_dotfile() {
-  local url="$1" dest="$2" tmp
-  tmp="$(mktemp)"
-  if ! fetch "$url" "$tmp"; then
-    err "Failed to download $url"
-    rm -f "$tmp"
-    return 1
-  fi
-  if [ -f "$dest" ]; then
-    if cmp -s "$tmp" "$dest"; then
+# place_file <src-tmp> <dest>: skip if identical, otherwise back up and replace
+place_file() {
+  local tmp="$1" dest="$2"
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    if cmp -s "$tmp" "$dest" 2>/dev/null; then
       log "$dest is already up to date"
       rm -f "$tmp"
       return 0
@@ -331,19 +328,408 @@ install_dotfile() {
   log "Installed $dest"
 }
 
+# install_dotfile <url> <dest>
+install_dotfile() {
+  local url="$1" dest="$2" tmp
+  tmp="$(mktemp)"
+  if ! fetch "$url" "$tmp"; then
+    err "Failed to download $url"
+    rm -f "$tmp"
+    return 1
+  fi
+  place_file "$tmp" "$dest"
+}
+
 # ---------------------------------------------------------------------------
-# starship.toml: downloaded from your repo (existing one is backed up first)
-#   Push your starship.toml to fadedreams/cfg (or override STARSHIP_CONF_URL).
+# starship.toml: embedded in this script by default.
+#   Set STARSHIP_CONF_URL=... to download a different one instead.
 #   NOTE: bash only draws `right_format` when ble.sh is loaded; without it
 #   those modules (e.g. cmd_duration, time) are silently not shown.
 # ---------------------------------------------------------------------------
 install_starship_config() {
-  local dest="$HOME/.config/starship.toml"
+  local dest="$HOME/.config/starship.toml" tmp
   mkdir -p "$HOME/.config"
-  if ! install_dotfile "$STARSHIP_CONF_URL" "$dest"; then
-    warn "Could not download $STARSHIP_CONF_URL (is starship.toml pushed to the repo?). Starship will use its defaults."
-    return 0
+  tmp="$(mktemp)"
+
+  if [ -n "$STARSHIP_CONF_URL" ]; then
+    if ! fetch "$STARSHIP_CONF_URL" "$tmp"; then
+      warn "Could not download $STARSHIP_CONF_URL. Starship will use its defaults."
+      rm -f "$tmp"
+      return 0
+    fi
+  else
+    cat > "$tmp" <<'STARSHIP_TOML'
+"$schema" = "https://starship.rs/config-schema.json"
+add_newline = true
+scan_timeout = 100          # ms, default is 30
+command_timeout = 500       # ms. Lowered from 2000 so slow modules fail fast instead of stalling the prompt.
+                            # Profile with: STARSHIP_LOG=trace starship timings
+
+# Line 1: os + ssh identity + path + git + badges (proxy, prod, .env, vault, awsume) + jobs + shlvl + sudo + status
+# Line 2: languages + infra contexts + shell + prompt character
+#
+# Prompt-cost notes:
+#   - Every [custom.*] module forks `sh` on every prompt, and any that call git are the slowest.
+#     Prefer native modules ([env_var.*], [git_status], ...) where one fits.
+#   - vault and awsume are [env_var.*] modules (no fork). dotenv is gated on a .env file existing
+#     (detect_files), so it only runs git in directories that actually contain one.
+#   - Removed: custom.git_stash (git_status' $stashed covers it), custom.sshkeys and
+#     custom.gituser (forked ssh-add / git on every prompt, never shown).
+#   - Removed for speed/noise: $package, $buf, $helm, $pulumi
+
+#lines
+format = """
+$os($username$hostname )$directory$git_branch$git_commit$git_state$git_status$git_metrics\
+${custom.proxy}${custom.production}${custom.dotenv}${env_var.vault}${env_var.awsume}\
+$jobs$shlvl$sudo$status\
+$nodejs$deno$rust$golang$php$java$ruby$python${custom.venv_name}$nix_shell\
+$docker_context$container$terraform$kubernetes$aws$gcloud$shell\
+$line_break$character"""
+
+# 1 line
+#format = """
+#$os($username$hostname )$directory$git_branch$git_commit$git_state$git_status$git_metrics${custom.proxy}${custom.production}${custom.dotenv}${env_var.vault}${env_var.awsume}$jobs$shlvl$sudo$status\
+#$nodejs$deno$rust$golang$php$java$ruby$python${custom.venv_name}$nix_shell$docker_context$container$terraform$kubernetes$aws$gcloud$shell$character"""
+
+# Command duration and clock on the right
+right_format = "$cmd_duration$time"
+
+# Shown on continuation lines of multiline commands
+continuation_prompt = "[│](dimmed cyan) "
+
+# ─── Layout helpers ──────────────────────────────────────────────
+
+[os]
+disabled = false
+format = "[$symbol]($style)"
+style = "bold blue"
+
+[os.symbols]
+Ubuntu = "󰕈 "
+Debian = "󰣚 "
+Fedora = "󰣛 "
+NixOS = "󱄅 "
+Artix = "󰣇 "
+Arch = "󰣇 "
+CachyOS = "󰣇 "
+Linux = "󰌽 "
+Macos = " "
+Windows = "󰍲 "
+
+[username]
+show_always = false
+format = "[$user]($style)"
+style_user = "bold yellow"
+style_root = "bold red"
+
+[hostname]
+ssh_only = true
+trim_at = "."
+format = "[@$hostname](bold yellow)"
+
+[directory]
+format = "[$path]($style)[$read_only]($read_only_style) "
+style = "bold cyan"
+truncation_length = 3
+truncation_symbol = "…/"
+truncate_to_repo = false
+fish_style_pwd_dir_length = 1
+repo_root_style = "bold underline cyan"
+before_repo_root_style = "dimmed cyan"
+read_only = " 󰌾"
+read_only_style = "red"
+
+[directory.substitutions]
+"Documents" = "󰈙 "
+"Downloads" = "󰉍 "
+"projects" = "󰲋 "
+# Replace with your own frequently used paths:
+"~/work/company-monorepo" = "󰏗 mono"
+
+# ─── Git ─────────────────────────────────────────────────────────
+
+[git_branch]
+symbol = ""
+format = "[$branch](bold purple) "
+truncation_length = 20
+truncation_symbol = "…"
+
+[git_commit]
+only_detached = true
+tag_disabled = false
+tag_symbol = "󰓹 "
+format = "[$hash$tag]($style) "
+style = "bold purple"
+
+[git_state]
+format = '\([$state( $progress_current/$progress_total)]($style)\) '
+style = "bold yellow"
+
+[git_status]
+format = "($ahead_behind$staged$modified$untracked$deleted$conflicted$stashed)"
+ahead = "[⇡$count ](bold cyan)"
+behind = "[⇣$count ](bold cyan)"
+diverged = "[⇡$ahead_count⇣$behind_count ](bold cyan)"
+staged = "[+$count ](bold green)"
+modified = "[●$count ](bold yellow)"
+untracked = "[?$count ](bold white)"
+deleted = "[✘$count ](bold red)"
+conflicted = "[⚡$count ](bold red)"
+stashed = "[≡$count ](bold cyan)"
+
+# +N/-N line counts are expensive in large repos, so disabled by default.
+# Set disabled = false for a "detailed" preset.
+[git_metrics]
+disabled = true
+added_style = "bold green"
+deleted_style = "bold red"
+only_nonzero_diffs = true
+format = '([+$added]($added_style) )([-$deleted]($deleted_style) )'
+
+# ─── Languages / runtimes ────────────────────────────────────────
+
+[nodejs]
+symbol = "󰎙 "
+format = "[$symbol$version](bold green) "
+
+[deno]
+symbol = "🦕 "
+format = "[$symbol$version](bold green) "
+
+[rust]
+symbol = "󱘗 "
+format = "[$symbol$version](bold red) "
+
+[golang]
+symbol = "󰟓 "
+format = "[$symbol$version](bold cyan) "
+
+[php]
+symbol = "󰌟 "
+format = "[$symbol$version](bold purple) "
+
+[java]
+symbol = "󰬷 "
+format = "[$symbol$version](bold red) "
+
+[ruby]
+symbol = "󰴭 "
+format = "[$symbol$version](bold red) "
+
+# Version only: the venv name is shown by custom.venv_name
+[python]
+symbol = "󱔎 "
+format = "[$symbol$version](bold yellow) "
+version_format = "v${raw}"
+
+[nix_shell]
+symbol = "󱄅 "
+format = "[$symbol$state( \\($name\\))]($style) "
+style = "bold blue"
+
+# ─── Infra / cloud ───────────────────────────────────────────────
+
+[docker_context]
+symbol = "󰡨 "
+format = "[$symbol$context](bold blue) "
+only_with_files = true
+
+[container]
+disabled = false
+symbol = "⬢ "
+format = "[$symbol$name]($style) "
+style = "bold red"
+
+[terraform]
+symbol = "󱁢 "
+format = "[$symbol$workspace]($style) "
+style = "bold purple"
+
+[kubernetes]
+disabled = false
+symbol = "󱃾 "
+format = "[$symbol$context( \\($namespace\\))]($style) "
+style = "bold blue"
+
+# First matching rule wins, so keep prod before staging.
+# Patterns are anchored to word boundaries (start/end or one of - _ . : / @),
+# so "prod", "eu-prod" and "prod-cluster" match but "product" or "reproduce" do not.
+[[kubernetes.contexts]]
+context_pattern = '(^|[-_.:/@])prod(uction)?($|[-_.:/@])'
+style = "bold white bg:red"
+symbol = "󱃾 PROD "
+
+[[kubernetes.contexts]]
+context_pattern = '(^|[-_.:/@])stag(e|ing)?($|[-_.:/@])'
+style = "bold yellow"
+symbol = "󱃾 STAGE "
+
+[aws]
+symbol = "󰸏 "
+format = '[$symbol$profile( \($region\))]($style) '
+style = "bold yellow"
+
+[aws.profile_aliases]
+company-production = "PROD"
+company-staging = "stage"
+
+[gcloud]
+symbol = "󰊭 "
+format = '[$symbol$active( \($region\))( @$project)]($style) '
+style = "bold blue"
+
+# ─── Env-var badges (native, no process spawn) ───────────────────
+
+# Badge when VAULT_TOKEN is exported (the token itself is never printed)
+[env_var.vault]
+description = "Badge when VAULT_TOKEN is exported"
+variable = "VAULT_TOKEN"
+symbol = "󰦝 "
+style = "bold yellow"
+format = "[${symbol}vault]($style) "
+
+# $aws already shows the profile, so this is only an unmistakable warning
+[env_var.awsume]
+description = "Warning badge when an awsume session is active"
+variable = "AWSUME_EXPIRATION"
+symbol = "󰸏 "
+style = "bold red"
+format = "[${symbol}ASSUMED]($style) "
+
+# ─── Custom modules (each one forks sh per prompt, keep these few) ─
+
+[custom.venv_name]
+description = "Active Python venv name (parent dir name for .venv/venv)"
+when = '[ -n "$VIRTUAL_ENV" ]'
+command = '''
+n=$(basename "$VIRTUAL_ENV")
+if [ "$n" = ".venv" ] || [ "$n" = "venv" ]; then
+  n=$(basename "$(dirname "$VIRTUAL_ENV")")
+fi
+printf '%s' "$n"
+'''
+shell = ["sh"]
+symbol = "󰌠 "
+style = "bold yellow"
+format = "[\\($symbol$output\\)]($style) "
+
+# Warns when a .env exists inside a Git repo and is NOT ignored.
+# detect_files skips the module (and its shell) in directories without a .env;
+# when it is present, a single `git check-ignore` does the work:
+#   exit 0 = ignored, 1 = not ignored, 128 = not a repo  -> only 1 warns
+[custom.dotenv]
+description = "Warn when .env exists and is not ignored"
+detect_files = [".env"]
+when = 'test -f .env && { git check-ignore -q .env 2>/dev/null; [ $? -eq 1 ]; }'
+shell = ["sh"]
+symbol = "⚠ TRACKED .env"
+style = "bold white bg:#8b1e2d"
+format = "[ $symbol ]($style) "
+
+[custom.proxy]
+description = "Red badge whenever an HTTP/HTTPS/ALL proxy is exported"
+# Checks both upper- and lower-case forms; curl, pip, apt etc. read the lowercase ones
+when = '[ -n "${HTTPS_PROXY}${HTTP_PROXY}${ALL_PROXY}${https_proxy}${http_proxy}${all_proxy}" ]'
+# Print the active proxy with scheme and credentials stripped, e.g. "proxy.corp:3128"
+command = '''
+p="${HTTPS_PROXY:-${HTTP_PROXY:-${ALL_PROXY:-${https_proxy:-${http_proxy:-${all_proxy}}}}}}"
+printf '%s' "$p" | sed -E 's#^[A-Za-z0-9+.-]+://##; s#^[^@/]*@##; s#/+$##'
+'''
+shell = ["sh"]
+symbol = "󰒍 "
+style = "bold red"
+format = "[$symbol$output]($style) "
+
+# Matches whole words only: prod / production, optionally joined to other words with - _ . : /
+# e.g. "prod", "eu-prod", "company-production", "prod_db" match; "product", "reproduce" do not.
+# Case-sensitive, like the original.
+[custom.production]
+description = "Production environment warning"
+when = '''
+for v in "$ENVIRONMENT" "$AWS_PROFILE" "$AWSUME_PROFILE" "$TF_WORKSPACE"; do
+  case "$v" in
+    prod|production|\
+    prod[-_.:/]*|production[-_.:/]*|\
+    *[-_.:/]prod|*[-_.:/]production|\
+    *[-_.:/]prod[-_.:/]*|*[-_.:/]production[-_.:/]*) exit 0 ;;
+  esac
+done
+exit 1
+'''
+command = "printf PROD"
+shell = ["sh"]
+symbol = "󰐥 "
+style = "bold white bg:#8b1e2d"
+format = "[ $symbol$output ]($style) "
+
+# ─── Shell state ─────────────────────────────────────────────────
+
+[jobs]
+symbol = "󰒓 "
+number_threshold = 1
+format = "[$symbol$number]($style) "
+style = "bold yellow"
+
+[shlvl]
+disabled = false
+threshold = 2
+symbol = "↕"
+format = "[$symbol$shlvl]($style) "
+style = "bold yellow"
+
+[shell]
+disabled = false
+bash_indicator = ""
+fish_indicator = "fish "
+zsh_indicator = ""
+format = "[$indicator]($style)"
+style = "dimmed white"
+
+# Shield instead of key
+[sudo]
+disabled = false
+symbol = "󰒃 "
+format = "[$symbol]($style)"
+style = "bold red"
+
+[cmd_duration]
+min_time = 1000
+show_notifications = false
+format = " [$duration](bold yellow)"
+
+[time]
+disabled = false
+time_format = "%H:%M"
+format = " [$time](dimmed white)"
+
+[status]
+disabled = false
+symbol = "󰅙 "
+format = "[$symbol$status]($style) "
+style = "bold red"
+recognize_signal_code = true
+map_symbol = true
+pipestatus = true
+pipestatus_separator = "│"
+pipestatus_format = '\[$pipestatus\] => [$symbol$status]($style) '
+
+[character]
+success_symbol = "[❯](green)"
+error_symbol = "[❯](red)"
+vimcmd_symbol = "[❮](blue)"
+format = "$symbol "
+STARSHIP_TOML
+
+    # Sanity check: the embedded copy must not have been truncated
+    if ! grep -q '^\[character\]' "$tmp"; then
+      err "Embedded starship.toml looks truncated; skipping starship config."
+      rm -f "$tmp"
+      return 0
+    fi
   fi
+
+  place_file "$tmp" "$dest"
+
   if grep -q '^right_format' "$dest" && [ ! -f "$HOME/.local/share/blesh/ble.sh" ]; then
     warn "starship.toml uses right_format but ble.sh is not installed: right-side modules will not show in plain bash."
   fi
