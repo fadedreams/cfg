@@ -1,4 +1,3 @@
-
 "$schema" = "https://starship.rs/config-schema.json"
 add_newline = true
 scan_timeout = 100          # ms, default is 30
@@ -7,19 +6,28 @@ command_timeout = 500       # ms. Lowered from 2000 so slow modules fail fast in
 
 # Line 1: os + ssh identity + path + git + badges (proxy, prod, .env, vault, awsume) + jobs + shlvl + sudo + status
 # Line 2: languages + infra contexts + shell + prompt character
-# To show ssh keys / git user / custom stash count, add
-#   ${custom.sshkeys}${custom.gituser}${custom.git_stash}
-# before $jobs (stash is already covered by git_status' $stashed)
-# Removed for speed/noise: $package, $buf, $helm, $pulumi
+#
+# Prompt-cost notes:
+#   - Every [custom.*] module forks `sh` on every prompt, and any that call git are the slowest.
+#     Prefer native modules ([env_var.*], [git_status], ...) where one fits.
+#   - vault and awsume are [env_var.*] modules (no fork). dotenv is gated on a .env file existing
+#     (detect_files), so it only runs git in directories that actually contain one.
+#   - Removed: custom.git_stash (git_status' $stashed covers it), custom.sshkeys and
+#     custom.gituser (forked ssh-add / git on every prompt, never shown).
+#   - Removed for speed/noise: $package, $buf, $helm, $pulumi
 
-# 2 lines
+#lines
 format = """
-$os($username$hostname )$directory$git_branch$git_commit$git_state$git_status$git_metrics${custom.proxy}${custom.production}${custom.dotenv}${custom.vault}${custom.awsume}$jobs$shlvl$sudo$status
-$nodejs$deno$rust$golang$php$java$ruby$python${custom.venv_name}$nix_shell$docker_context$container$terraform$kubernetes$aws$gcloud$shell$character"""
+$os($username$hostname )$directory$git_branch$git_commit$git_state$git_status$git_metrics\
+${custom.proxy}${custom.production}${custom.dotenv}${env_var.vault}${env_var.awsume}\
+$jobs$shlvl$sudo$status\
+$nodejs$deno$rust$golang$php$java$ruby$python${custom.venv_name}$nix_shell\
+$docker_context$container$terraform$kubernetes$aws$gcloud$shell\
+$line_break$character"""
 
 # 1 line
 #format = """
-#$os($username$hostname )$directory$git_branch$git_commit$git_state$git_status$git_metrics${custom.proxy}${custom.production}${custom.dotenv}${custom.vault}${custom.awsume}$jobs$shlvl$sudo$status\
+#$os($username$hostname )$directory$git_branch$git_commit$git_state$git_status$git_metrics${custom.proxy}${custom.production}${custom.dotenv}${env_var.vault}${env_var.awsume}$jobs$shlvl$sudo$status\
 #$nodejs$deno$rust$golang$php$java$ruby$python${custom.venv_name}$nix_shell$docker_context$container$terraform$kubernetes$aws$gcloud$shell$character"""
 
 # Command duration and clock on the right
@@ -182,14 +190,16 @@ symbol = "󱃾 "
 format = "[$symbol$context( \\($namespace\\))]($style) "
 style = "bold blue"
 
-# First matching rule wins, so keep prod before staging
+# First matching rule wins, so keep prod before staging.
+# Patterns are anchored to word boundaries (start/end or one of - _ . : / @),
+# so "prod", "eu-prod" and "prod-cluster" match but "product" or "reproduce" do not.
 [[kubernetes.contexts]]
-context_pattern = ".*prod.*"
+context_pattern = '(^|[-_.:/@])prod(uction)?($|[-_.:/@])'
 style = "bold white bg:red"
 symbol = "󱃾 PROD "
 
 [[kubernetes.contexts]]
-context_pattern = ".*stag.*"
+context_pattern = '(^|[-_.:/@])stag(e|ing)?($|[-_.:/@])'
 style = "bold yellow"
 symbol = "󱃾 STAGE "
 
@@ -207,7 +217,25 @@ symbol = "󰊭 "
 format = '[$symbol$active( \($region\))( @$project)]($style) '
 style = "bold blue"
 
-# ─── Custom modules ──────────────────────────────────────────────
+# ─── Env-var badges (native, no process spawn) ───────────────────
+
+# Badge when VAULT_TOKEN is exported (the token itself is never printed)
+[env_var.vault]
+description = "Badge when VAULT_TOKEN is exported"
+variable = "VAULT_TOKEN"
+symbol = "󰦝 "
+style = "bold yellow"
+format = "[${symbol}vault]($style) "
+
+# $aws already shows the profile, so this is only an unmistakable warning
+[env_var.awsume]
+description = "Warning badge when an awsume session is active"
+variable = "AWSUME_EXPIRATION"
+symbol = "󰸏 "
+style = "bold red"
+format = "[${symbol}ASSUMED]($style) "
+
+# ─── Custom modules (each one forks sh per prompt, keep these few) ─
 
 [custom.venv_name]
 description = "Active Python venv name (parent dir name for .venv/venv)"
@@ -224,42 +252,18 @@ symbol = "󰌠 "
 style = "bold yellow"
 format = "[\\($symbol$output\\)]($style) "
 
-[custom.git_stash]
-description = "Number of git stashes (alternative to git_status $stashed)"
-when = 'git rev-parse --verify -q refs/stash >/dev/null 2>&1'
-command = 'git stash list | wc -l | tr -d " "'
-shell = ["sh"]
-symbol = "≡ "
-style = "bold cyan"
-format = "[$symbol$output]($style) "
-
-# Only warns when a .env exists inside a Git repo and is NOT ignored
+# Warns when a .env exists inside a Git repo and is NOT ignored.
+# detect_files skips the module (and its shell) in directories without a .env;
+# when it is present, a single `git check-ignore` does the work:
+#   exit 0 = ignored, 1 = not ignored, 128 = not a repo  -> only 1 warns
 [custom.dotenv]
 description = "Warn when .env exists and is not ignored"
-when = 'test -f .env && git rev-parse --is-inside-work-tree >/dev/null 2>&1 && ! git check-ignore -q .env'
+detect_files = [".env"]
+when = 'test -f .env && { git check-ignore -q .env 2>/dev/null; [ $? -eq 1 ]; }'
 shell = ["sh"]
 symbol = "⚠ TRACKED .env"
-style = "bold white bg:red"
+style = "bold white bg:#8b1e2d"
 format = "[ $symbol ]($style) "
-
-[custom.vault]
-description = "Badge when VAULT_TOKEN is exported"
-when = '[ -n "$VAULT_TOKEN" ]'
-command = "printf vault"
-shell = ["sh"]
-symbol = "󰦝 "
-style = "bold yellow"
-format = "[$symbol$output]($style) "
-
-# $aws already shows the profile, so this is only an unmistakable warning
-[custom.awsume]
-description = "Warning badge when an awsume session is active"
-when = '[ -n "$AWSUME_EXPIRATION" ]'
-command = "printf ASSUMED"
-shell = ["sh"]
-symbol = "󰸏 "
-style = "bold red"
-format = "[$symbol$output]($style) "
 
 [custom.proxy]
 description = "Red badge whenever an HTTP/HTTPS/ALL proxy is exported"
@@ -275,39 +279,27 @@ symbol = "󰒍 "
 style = "bold red"
 format = "[$symbol$output]($style) "
 
+# Matches whole words only: prod / production, optionally joined to other words with - _ . : /
+# e.g. "prod", "eu-prod", "company-production", "prod_db" match; "product", "reproduce" do not.
+# Case-sensitive, like the original.
 [custom.production]
 description = "Production environment warning"
 when = '''
-case "${ENVIRONMENT}:${AWS_PROFILE}:${AWSUME_PROFILE}:${TF_WORKSPACE}" in
-  *production*|*prod*) exit 0 ;;
-esac
+for v in "$ENVIRONMENT" "$AWS_PROFILE" "$AWSUME_PROFILE" "$TF_WORKSPACE"; do
+  case "$v" in
+    prod|production|\
+    prod[-_.:/]*|production[-_.:/]*|\
+    *[-_.:/]prod|*[-_.:/]production|\
+    *[-_.:/]prod[-_.:/]*|*[-_.:/]production[-_.:/]*) exit 0 ;;
+  esac
+done
 exit 1
 '''
 command = "printf PROD"
 shell = ["sh"]
 symbol = "󰐥 "
-style = "bold white bg:red"
+style = "bold white bg:#8b1e2d"
 format = "[ $symbol$output ]($style) "
-
-[custom.sshkeys]
-description = "Keys currently loaded in ssh-agent"
-when = 'ssh-add -l >/dev/null 2>&1'
-command = '''
-ssh-add -l | awk '{print $3}' | xargs -n1 basename | paste -sd, -
-'''
-shell = ["sh"]
-symbol = "󰌆 "
-style = "bold yellow"
-format = "[$symbol$output]($style) "
-
-[custom.gituser]
-description = "Git author email for the current repo"
-when = 'git rev-parse --is-inside-work-tree >/dev/null 2>&1'
-command = 'git config user.email'
-shell = ["sh"]
-symbol = "󰊢 "
-style = "bold blue"
-format = "[$symbol$output]($style) "
 
 # ─── Shell state ─────────────────────────────────────────────────
 
@@ -332,7 +324,7 @@ zsh_indicator = ""
 format = "[$indicator]($style)"
 style = "dimmed white"
 
-# Shield instead of key, so it no longer clashes with custom.sshkeys
+# Shield instead of key
 [sudo]
 disabled = false
 symbol = "󰒃 "
